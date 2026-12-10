@@ -338,6 +338,18 @@ msgstr "Comisión pasarela Recurrente - %s"
 #. module: payment_recurrente
 #. odoo-python
 #: code:addons/payment_recurrente/models/payment_transaction.py:0
+msgid "Recurrente fee returned - %s"
+msgstr "Comisión devuelta por Recurrente - %s"
+
+#. module: payment_recurrente
+#. odoo-python
+#: code:addons/payment_recurrente/models/payment_transaction.py:0
+msgid "Card VAT withholding reversed - %s"
+msgstr "Reversión de retención de IVA de tarjeta - %s"
+
+#. module: payment_recurrente
+#. odoo-python
+#: code:addons/payment_recurrente/models/payment_transaction.py:0
 msgid "Recurrente has not confirmed the payment yet."
 msgstr "Recurrente todavía no confirma el pago."
 

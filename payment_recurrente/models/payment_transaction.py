@@ -355,6 +355,8 @@ class PaymentTransaction(models.Model):
         left inside the payment (no write-off), so the entry always stays balanced.
         """
         self.ensure_one()
+        if self.provider_code == 'recurrente' and self.operation == 'refund':
+            return self._recurrente_create_refund_payment(**extra_create_values)
         if self.provider_code != 'recurrente' or self.amount <= 0:
             return super()._create_payment(**extra_create_values)
 
@@ -393,6 +395,64 @@ class PaymentTransaction(models.Model):
             return super()._create_payment(**extra_create_values)
 
         net_amount = self.amount - sum(line['amount_currency'] for line in write_off_line_vals)
+        return super()._create_payment(**{
+            **extra_create_values,
+            'amount': net_amount,
+            'write_off_line_vals': write_off_line_vals,
+        })
+
+    def _recurrente_create_refund_payment(self, **extra_create_values):
+        """The outgoing payment of a refund, for what Recurrente debited from the merchant.
+
+        Recurrente returns the whole amount to the customer but debits the merchant only the net
+        it had deposited: it gives back its fee and the VAT it withheld. The customer is still
+        debited the full refund; the VAT withheld and the fee of the original payment are
+        reversed as write-off lines (credit), like the payment booked them (debit).
+        """
+        self.ensure_one()
+        provider = self.provider_id
+        currency = self.currency_id
+        refunded = abs(self.amount)
+        debited = abs(self.recurrente_refunded_to_account or 0.0)
+        kept = refunded - debited
+        if not debited or currency.compare_amounts(kept, 0.0) <= 0:
+            return super()._create_payment(**extra_create_values)
+
+        source = self.source_transaction_id
+        vat = 0.0
+        if provider.recurrente_vat_withholding_account_id:
+            vat = min(source.recurrente_vat_withheld or 0.0, kept)
+        fee = kept - vat if provider.recurrente_commission_account_id else 0.0
+        company = provider.company_id or self.company_id
+        conversion_date = (self.last_state_change or fields.Datetime.now()).date()
+        write_off_line_vals = []
+        for amount, account, partner, label in (
+            (
+                fee,
+                provider.recurrente_commission_account_id,
+                provider.recurrente_commission_partner_id,
+                _("Recurrente fee returned - %s", self.reference),
+            ),
+            (
+                vat,
+                provider.recurrente_vat_withholding_account_id,
+                provider.recurrente_vat_withholding_partner_id,
+                _("Card VAT withholding reversed - %s", self.reference),
+            ),
+        ):
+            if currency.is_zero(amount) or not account:
+                continue
+            write_off_line_vals.append({
+                'name': label,
+                'account_id': account.id,
+                'partner_id': (partner or self.partner_id.commercial_partner_id).id,
+                'currency_id': currency.id,
+                'amount_currency': -amount,
+                'balance': -currency._convert(amount, company.currency_id, company, conversion_date),
+            })
+        if not write_off_line_vals:
+            return super()._create_payment(**extra_create_values)
+        net_amount = refunded + sum(line['amount_currency'] for line in write_off_line_vals)
         return super()._create_payment(**{
             **extra_create_values,
             'amount': net_amount,
