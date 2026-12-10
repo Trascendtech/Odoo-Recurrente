@@ -52,3 +52,48 @@ class TestRecurrenteFeeAccounting(AccountPaymentCommon):
             lambda l: l.account_id == payment.destination_account_id
         )
         self.assertEqual(counterpart.credit, 100.0)
+
+    # Refunds (E4.10): Recurrente debits the merchant only the net it had deposited.
+
+    def _refund(self, source, debited):
+        refund = self._create_transaction(
+            'redirect', amount=-100.0, state='done', operation='refund',
+            source_transaction_id=source.id, reference='R-' + source.reference,
+        )
+        refund.recurrente_refunded_to_account = -debited
+        return refund
+
+    def test_refund_debits_the_net_and_reverses_fee_and_vat(self):
+        self.provider.write({
+            'recurrente_commission_account_id': self.fee_account.id,
+            'recurrente_vat_withholding_account_id': self.vat_account.id,
+        })
+        source = self._paid_tx(fee=4.5, vat=1.5)
+        payment = self._refund(source, debited=94.0)._create_payment()
+        self.assertEqual((payment.payment_type, payment.amount), ('outbound', 94.0))
+        self.assertEqual(self._lines(payment, self.fee_account).credit, 4.5)
+        self.assertEqual(self._lines(payment, self.vat_account).credit, 1.5)
+        counterpart = payment.move_id.line_ids.filtered(
+            lambda l: l.account_id == payment.destination_account_id
+        )
+        self.assertEqual(counterpart.debit, 100.0, "the customer gets the whole refund")
+
+    def test_refund_difference_beyond_the_vat_goes_to_the_fee(self):
+        self.provider.write({
+            'recurrente_commission_account_id': self.fee_account.id,
+            'recurrente_vat_withholding_account_id': self.vat_account.id,
+        })
+        source = self._paid_tx(fee=0.0, vat=1.5)
+        payment = self._refund(source, debited=93.0)._create_payment()
+        self.assertEqual(payment.amount, 93.0)
+        self.assertEqual(self._lines(payment, self.vat_account).credit, 1.5)
+        self.assertEqual(self._lines(payment, self.fee_account).credit, 5.5)
+
+    def test_refund_without_accounts_keeps_the_gross(self):
+        source = self._paid_tx(fee=4.5, vat=1.5)
+        self.assertEqual(self._refund(source, debited=94.0)._create_payment().amount, 100.0)
+
+    def test_refund_without_difference_keeps_the_gross(self):
+        self.provider.recurrente_commission_account_id = self.fee_account
+        source = self._paid_tx()
+        self.assertEqual(self._refund(source, debited=100.0)._create_payment().amount, 100.0)
